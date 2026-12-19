@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Databases and uploads
+*.db
+chroma_db/
+uploads/
+
+# Models
+models/
+*.gguf
+
+# OS
+.DS_Store
+Thumbs.db
