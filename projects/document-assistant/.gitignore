@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Environment variables
+.env
+
+# Uploaded documents and vector database
+uploads/
+data/
+
+# IDE
+.vscode/
