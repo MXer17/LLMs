@@ -21,3 +21,6 @@ models/
 # OS
 .DS_Store
 Thumbs.db
+
+# Local test datasets
+datasets/

@@ -45,10 +45,12 @@ with st.sidebar:
     st.divider()
 
     st.subheader("System Status")
+    chat_model = "Unavailable"
 
     try:
         health = requests.get(API_URL, timeout=3)
         if health.ok:
+            chat_model = health.json().get("chat_model", "Ollama")
             st.success("API Connected")
         else:
             st.error("API Unavailable")
@@ -58,7 +60,7 @@ with st.sidebar:
     st.divider()
 
     st.subheader("Model")
-    st.info("Qwen3 8B")
+    st.info(chat_model)
     st.caption("Running locally through Ollama")
 
     st.divider()
@@ -90,7 +92,8 @@ with st.sidebar:
                                 or "application/octet-stream"
                             )
                         },
-                        timeout=60
+                        # Allow time for PDF table detection and batched embeddings.
+                        timeout=(5, 180)
                     )
 
                     response.raise_for_status()
@@ -107,8 +110,9 @@ with st.sidebar:
 
     st.divider()
 
-    # Document library
-    st.subheader("Document Library")
+    st.subheader("Search filters")
+    filters = {}
+    library_loaded = False
 
     try:
         response = requests.get(
@@ -117,7 +121,26 @@ with st.sidebar:
         )
         response.raise_for_status()
         documents = response.json()
+        library_loaded = True
+        indexed = {
+            doc["id"]: doc["name"] for doc in documents if doc["status"] == "Indexed"
+        }
+        selected = st.multiselect(
+            "Documents", options=list(indexed),
+            format_func=lambda key: f"{indexed[key]} ({key[:8]})",
+            placeholder="All indexed documents",
+        )
+        page = st.number_input(
+            "PDF page", min_value=1, max_value=2147483647, value=None,
+            step=1, placeholder="All pages",
+            help="Count from the first PDF page, including covers. Applies to every selected document.",
+        )
+        if selected:
+            filters["document_ids"] = selected
+        if page is not None:
+            filters["page"] = page
 
+        st.subheader("Document Library")
         if not documents:
             st.caption("No documents uploaded yet.")
         else:
@@ -173,9 +196,8 @@ st.caption("Your private, locally hosted AI workspace.")
 if not st.session_state.messages:
     st.markdown("### Welcome! 👋")
     st.write(
-        "Upload your documents using the sidebar. "
-        "You can currently chat with the AI directly. "
-        "Document-based answers are our next milestone."
+        "Ask about your indexed PDFs. Use the sidebar to narrow your search "
+        "to specific documents or a PDF page."
     )
 
 # Conversation history
@@ -184,7 +206,7 @@ for message in st.session_state.messages:
         st.markdown(message["content"])
 
 # Chat input
-if prompt := st.chat_input("Ask LocalAI anything..."):
+if prompt := st.chat_input("Ask about your documents...", disabled=not library_loaded):
 
     st.session_state.messages.append({
         "role": "user",
@@ -199,7 +221,7 @@ if prompt := st.chat_input("Ask LocalAI anything..."):
             try:
                 response = requests.post(
                     f"{API_URL}/chat",
-                    json={"question": prompt},
+                    json={"question": prompt, "filters": filters},
                     timeout=180
                 )
 
