@@ -1,8 +1,8 @@
 
-import pymupdf
 from pathlib import Path
 
-from app.services.financial_tables import find_annual_tables, table_chunks
+from app.services.docling_pdf import convert_pdf, document_pages
+from app.services.financial_tables import table_chunks
 
 
 def extract_pdf_text(file_path: str) -> list[dict]:
@@ -16,21 +16,7 @@ def extract_pdf_text(file_path: str) -> list[dict]:
     if path.suffix.lower() != ".pdf":
         raise ValueError("Only PDF files are supported.")
 
-    pages = []
-
-    with pymupdf.open(path) as pdf:
-        for page_number, page in enumerate(pdf, start=1):
-            # PostgreSQL TEXT rejects NULs. Separate adjoining words before embedding.
-            text = page.get_text("text").replace("\x00", " ").strip()
-
-            if text:
-                pages.append({
-                    "page": page_number,
-                    "text": text,
-                    "tables": find_annual_tables(page, text),
-                })
-
-    return pages
+    return document_pages(convert_pdf(path))
 
 
 def chunk_pages(

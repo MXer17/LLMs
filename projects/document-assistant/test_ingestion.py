@@ -24,11 +24,10 @@ class IngestionTests(unittest.TestCase):
         self.assertEqual(ingest_pdfs.run(self.folder), {"planned": 3, "duplicate": 1})
         self.store.assert_not_called()
 
-    @patch("app.services.document_processor.pymupdf.open")
-    def test_pdf_nul_is_removed_before_embedding_and_insertion(self, open_pdf):
-        page = Mock()
-        page.get_text.return_value = "Net\x00sales"
-        open_pdf.return_value.__enter__.return_value = [page]
+    @patch("app.services.document_processor.convert_pdf")
+    def test_pdf_nul_is_removed_before_embedding_and_insertion(self, convert):
+        item = Mock(label="text", text="Net\x00sales", prov=[Mock(page_no=1)])
+        convert.return_value.iterate_items.return_value = [(item, 0)]
         self.assertEqual(ingestion.extract_pdf_text("a.pdf")[0]["text"], "Net sales")
 
     def test_requires_explicit_bound_and_exact_scope(self):

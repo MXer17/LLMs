@@ -33,7 +33,7 @@ Root folders: projects/, shared/, infrastructure/, experiments/, documentation/,
 - `app/main.py`: FastAPI endpoints GET /, POST /chat, GET/POST /documents, DELETE /documents/{id}. Upload limit 25 MB, UUID filenames, PDF indexing, cleanup on failure. DOCX/TXT currently accepted but not indexed.
 - `app/services/llm.py`: Ollama client, `generate_response(prompt)` calls Qwen chat and returns message content. The API health response supplies the configured model name to Streamlit.
 - `app/services/ingestion.py`: shared storage for HTTP uploads and the batch CLI. Embeds before opening the PostgreSQL transaction and commits document metadata and all vectors together. Filesystem cleanup is best effort.
-- `app/services/document_processor.py`: PyMuPDF extraction per page, character-based chunks of 1200 with 200 overlap, metadata document_name/page/chunk_index.
+- `app/services/document_processor.py`: Docling page extraction via `docling_pdf.py`, prose chunks of 1200 with 200 overlap, repeated Markdown table headers, metadata document_name/page/chunk_index. PyMuPDF remains for comparison tests.
 - `app/services/database.py`: context-managed psycopg connection with dict_row and register_vector.
 - `app/services/document_repository.py`: add/get/list/delete documents and update status.
 - `app/services/postgres_vector_store.py`: `create_embeddings(texts, batch_size=32)`, `add_chunks(chunks, document_id)`, `search_chunks(question, limit=5)`. Cosine distance via `<=>`, joins document metadata. Returns dictionaries with text, distance and metadata (document_id, document_name, page, chunk_index).
@@ -158,6 +158,33 @@ The initial FinanceBench dry run scanned 368 PDFs and reported 355 new candidate
 The approved import indexed 3M 2020 (676 chunks, 17 Markdown table chunks). 2021 initially failed on a database DataError. Five NULs were found on page 1. Replacing NULs with spaces before embedding fixed the failure. The resume skipped 2020 and indexed 2021 (644 chunks, one Markdown table chunk). Verified exact source copies, one record per file, contiguous chunk indices, complete embeddings and two duplicates on the final dry run. Total: 7 documents, 4,845 vectors. Only the two new filings use Step 38 extraction. The Step 34 prefix experiment intentionally checks for the old 3,525-chunk corpus and will stop on this corpus.
 
 29 tests passed via `python -m unittest test_ingestion test_financial_tables test_reranker test_hybrid test_search_filters test_evaluate_prefixes test_evaluate_financebench test_rag`. The new chat model was verified in configuration and the Ollama inventory. Ingestion uses Nomic, so Qwen 3.5 answer quality and latency have not been measured yet.
+
+## Step 39.1 — First 10-file batch (2026-12-21)
+Approved and indexed only 3M 2022 10-K, 3M 2023 Q2 10-Q and Activision Blizzard 2015–2022 10-Ks. All 10 succeeded in 302 seconds, adding 7,835 vectors. Database grew from 7 to 17 documents, 4,845 to 12,680 vectors, and 34,961,075 to 77,715,123 bytes. Verified byte-identical copies, one indexed record per input, contiguous chunk indices, 768 dimensions and 10 duplicate skips on repeat dry run. No earlier documents were reindexed.
+
+Ollama reported Nomic 100% GPU placement. Across 56 device samples, maximum observed GPU usage was 33% and memory 1,840 MiB. Python used 76% of total CPU in a four-second sample. PyMuPDF table detection invokes layout analysis via ONNX Runtime without a CUDA provider here. PDF extraction precedes GPU embedding for each document. Consider profiling extraction and testing CPU limits before a larger batch. Additional ingestion requires approval.
+
+## Step 39.2 — Docling migration (2026-12-21)
+New PDFs from FastAPI and the CLI use the same cached Docling converter. Local table structure detection is enabled, OCR disabled for text-based PDFs. Device selection is automatic with four CPU threads requested. PyTorch used the RTX 5080. Page numbers come from the first provenance entry of each item. Items without provenance are skipped. The app supplies document IDs, filenames and chunk indices. Bibliographic metadata and chemistry recognition are unnecessary for the current financial QA workflow. Existing 17 documents / 12,680 vectors unchanged. No ingestion or reindexing during this migration.
+
+Installed Docling 2.159.1 in the project venv. For the tested Windows GPU setup install `python -m pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.14.1+cu130 torchvision==0.29.1+cu130` before `python -m pip install -r requirements.txt`. CUDA wheels are environment-specific. First conversion downloads weights from Hugging Face. After caching, offline conversion succeeded with `$env:HF_HUB_OFFLINE='1'`. No files are sent to an external inference service.
+
+With `$env:TEST_DOCLING_PDFS='1'` and cached models, 32 tests passed via `python -m unittest test_docling_pdf test_ingestion test_financial_tables test_reranker test_hybrid test_search_filters test_evaluate_prefixes test_evaluate_financebench test_rag`. Both parsers preserved all five reference rows, years and units. Pip check passed. Full 2018 3M 10-K offline extraction and chunking took 65.6 s including converter initialization (earlier PyMuPDF run 39.4 s). 160 pages, 115 detected tables, 759 chunks, max 1,200 characters. Peak PyTorch allocation about 957 MB. One warning reported a dropped cell in a 2x7 table. Verified PP&E p. 58 and capex p. 60. No blanket accuracy or CPU improvement established. Compare warm runs before scaling up. PyMuPDF remains installed for the regression baseline.
+
+## Step 39.2 — Sustained parser comparison (2026-12-21)
+Run `python -m benchmark_parsers <docling|pymupdf> ../../datasets/datasets/financebench/pdfs` from the activated project directory for each parser. The README includes the exact PowerShell commands. Separate processes each warmed up on the same 2018 p. 58, then processed three complete filings in order. No OCR, embeddings, reindexing or database changes. Results below are one run per parser on the RTX 5080 workstation.
+
+| 3M filing | Docling seconds / pages / chunks | PyMuPDF seconds / pages / chunks |
+|---|---|---|
+| 2016 | 58.96 / 230 / 909 | 39.22 / 233 / 810 |
+| 2018 | 57.23 / 160 / 759 | 38.00 / 160 / 672 |
+| 2019 | 60.60 / 186 / 885 | 38.73 / 186 / 760 |
+
+Docling took 176.79 s at 3.26 nonempty pages/s. PyMuPDF took 115.94 s at 4.99 pages/s. Process CPU time divided by wall time and 20 logical processors averaged 39.2% versus 92.8%. Device-wide GPU samples averaged 28.0% versus 1.3%, peaked at 50% versus 25%, and showed peak device memory of 3,092 versus 1,131 MiB (167 and 90 samples respectively). Other GPU activity can affect these figures.
+
+Both passed all five row/year/unit/page checks. Docling returned 362 tables and the legacy code formatted 30 annual tables. The detectors target different layouts, so those counts cannot establish accuracy. Docling warned of dropped cells. The run measured extraction and chunking only. The indexed corpus predates Docling, so these numbers do not measure retrieval quality.
+
+Coverage check: the 2016 pages missing from the Docling chunks were 169, 186 and 204. They contain plan-administration section listings. Docling classified them as document_index plus a footer. Our adapter reads table grids only for items labeled table, so document_index contents were omitted. Preserve this distinction when interpreting coverage or deciding whether to include navigation pages in a later change.
 
 ## Remaining roadmap (incremental, not a single implementation request)
 - Step 40: automated retrieval/answer evaluation. Establish a fresh baseline with the new model and corpus. Measure recall@k, ranking, correctness, citations, abstention and latency.

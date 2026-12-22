@@ -1,3 +1,4 @@
+import os
 import unittest
 from pathlib import Path
 from unittest.mock import Mock
@@ -5,6 +6,7 @@ from unittest.mock import Mock
 import pymupdf
 
 from app.services.document_processor import chunk_pages
+from app.services.docling_pdf import convert_pdf, document_pages
 from app.services.financial_tables import find_annual_tables, format_table
 
 
@@ -54,6 +56,13 @@ class FinancialTableTests(unittest.TestCase):
 
 class FinanceBenchTables(unittest.TestCase):
     def test_known_rows_in_local_filings(self):
+        self._check_rows("pymupdf")
+
+    @unittest.skipUnless(os.getenv("TEST_DOCLING_PDFS") == "1", "Requires local Docling weights")
+    def test_docling_rows_in_local_filings(self):
+        self._check_rows("docling")
+
+    def _check_rows(self, parser):
         datasets = Path(__file__).resolve().parents[2] / "datasets"
         for root in (datasets, datasets / "datasets"):
             pdfs = root / "financebench/pdfs"
@@ -71,12 +80,19 @@ class FinanceBenchTables(unittest.TestCase):
         ]
         for year, number, years, row in cases:
             filename = f"3M_{year}_10K.pdf"
-            with self.subTest(filename=filename, page=number), pymupdf.open(pdfs / filename) as pdf:
-                page = pdf[number - 1]
-                text = page.get_text().strip()
-                tables = find_annual_tables(page, text)
-                chunks = chunk_pages([{"page": number, "text": text, "tables": tables}], filename)
+            with self.subTest(filename=filename, page=number):
+                if parser == "docling":
+                    doc = convert_pdf(pdfs / filename, page_range=(number, number))
+                    pages = document_pages(doc)
+                else:
+                    with pymupdf.open(pdfs / filename) as pdf:
+                        page = pdf[number - 1]
+                        text = page.get_text().strip()
+                        tables = find_annual_tables(page, text)
+                        pages = [{"page": number, "text": text, "tables": tables}]
+                chunks = chunk_pages(pages, filename)
+                self.assertTrue(all(c["metadata"]["page"] == number for c in chunks))
                 hits = [chunk["text"] for chunk in chunks if row in chunk["text"]]
                 self.assertEqual(len(hits), 1)
-                self.assertIn(years, hits[0])
+                self.assertIn(years, hits[0].replace("December 31, ", ""))
                 self.assertIn("millions", hits[0].lower())
